@@ -10,33 +10,38 @@ Open `glaucoma_screening.ipynb` in Google Colab (File → Upload notebook, or up
 
 | Dataset | Link | Access |
 |---|---|---|
-| G1020 | https://www.kaggle.com/datasets/arnavjain1/glaucoma-datasets | Kaggle account (free) — the notebook downloads this automatically once your API token is pasted in |
-| ACRIMA | https://figshare.com/s/c2d31f850af14c5b5232 | Open, no account needed — download the zip from the page and upload it to Drive (see Section 4.3 note below) |
-| RIM-ONE DL | https://github.com/miag-ull/rim-one-dl (official source also at http://medimrg.webs.ull.es/research/retinal-imaging/rim-one/) | Open — the notebook clones this automatically |
-| REFUGE | https://refuge.grand-challenge.org/REFUGE2Download/ | Registration required |
-| REFUGE2 | https://refuge.grand-challenge.org/REFUGE2Download/ (same page, second edition) | Registration required |
+| G1020 | https://www.kaggle.com/datasets/arnavjain1/glaucoma-datasets | Kaggle account (free) — downloaded automatically once your API token is pasted in; `--force` re-downloads if a previous attempt left an incomplete copy |
+| RIM-ONE DL | https://github.com/miag-ull/rim-one-dl | Open, but the GitHub repo itself holds only code/docs — the real images come from the Google Drive zip linked in its README, fetched automatically via `gdown` |
+| ACRIMA | https://figshare.com/s/c2d31f850af14c5b5232 | Open, no account needed — download `Database.zip` and upload it to Drive (Section 4.4) |
+| REFUGE (training corpus) + REFUGE2 (external validation) | one download, from the HDMI Lab iChallenge Google Drive link off https://refuge.grand-challenge.org/REFUGE2Download/ | Registration required |
 
-ACRIMA and REFUGE/REFUGE2 all need a manual download-then-upload-to-Drive step since they're not available via a scriptable API — the notebook's Section 4.4 cell unzips whatever you drop in `MyDrive/glaucoma_screening/data/raw/`.
+**Note on REFUGE/REFUGE2:** only one zip (`refuge2_raw.zip`) is needed. The official REFUGE2 package bundles the original REFUGE 2018 data (1,200 images) as its `Training` split and 400 new images as its `Validation` split. `Training` feeds into the main training corpus (Section 5, as source `"refuge"`); `Validation` is reserved untouched for external validation (Section 15, as `"refuge2"`).
 
 ## What each section does
 | Section | Purpose |
 |---|---|
 | 0–3 | GPU check, installs, Drive mount, config (matches Table 3.3) |
-| 4 | Downloads G1020, ACRIMA, RIM-ONE DL automatically; REFUGE/REFUGE2 need manual upload to Drive after registration |
-| 5 | Builds one unified manifest CSV across all datasets — **you'll need to fill in the G1020/REFUGE parsers once you see the actual folder layout** (the inspection cell prints it for you) |
+| 4 | Downloads G1020 and RIM-ONE DL automatically; ACRIMA and REFUGE/REFUGE2 need manual upload to Drive |
+| 5 | Builds one unified manifest CSV across all four sources — **run the inspection cell first and check its printed folder tree**, since exact layout can only be confirmed after download. Includes a self-checking ACRIMA parser (see below) |
 | 6 | Disc/cup-aware preprocessing (mask-based crop where available, brightness-based fallback otherwise) |
-| 7 | 70/15/15 stratified split + augmented `tf.data` pipeline |
-| 8 | Model: EfficientNetB0 + CBAM attention + classification head |
-| 9–10 | Class weighting, two-phase training (frozen warm-up, then fine-tune) |
-| 11 | Full metric suite: accuracy, precision, recall, specificity, F1, MCC, Cohen's Kappa, ROC-AUC, PR-AUC, log loss |
-| 12 | External validation on REFUGE2 (template — same pattern as training manifest) |
-| 13 | Grad-CAM visualisation |
-| 14 | TFLite conversion + size/inference benchmarking |
-| 15 | Saves everything to Google Drive |
+| 7–11 | Function definitions only (dataset pipeline, CBAM model, class weights, training, evaluation) — nothing trains yet |
+| 12 | `run_pipeline(df, tag)` — ties 7–11 together into one reusable split→train→evaluate call, namespaced by `tag` so runs never overwrite each other |
+| 13 | **Individual runs** — calls `run_pipeline()` once per dataset (ACRIMA, G1020, RIM-ONE DL, REFUGE) and prints a summary to compare directly against each one's literature baseline in Chapter 2, Table 2.1. A dataset that's empty, or that comes out as a single class (a sign its labels are wrong, not that the real data is that skewed), is skipped and flagged rather than trained on |
+| 14 | **Combined ("general") run** — calls `run_pipeline()` once more on all four pooled together; aliases its outputs back to `model`/`test_df`/etc. so sections 15+ keep working unchanged |
+| 15 | External validation on REFUGE2's held-out Validation split (never trained on) |
+| 16 | Grad-CAM visualisation |
+| 17 | TFLite conversion + size/inference benchmarking |
+| 18 | Saves everything to Google Drive |
 
-## The parts that need your judgment call once you see real data
-- **Section 5 (manifest):** RIM-ONE DL and ACRIMA parsers are written and should work as-is; G1020 and REFUGE/REFUGE2 are left as templates because their exact CSV/folder layout can only be confirmed after download. Run the inspection cell first, then fill in the commented block for each.
-- **Section 12:** same — build the REFUGE2 manifest the same way once its label CSV is confirmed.
+Run order matters: finish Section 5 (manifest) for all four sources first, then **13 before 14** — the individual per-dataset results are what you compare against the literature table; 14 is the final deployed model.
+
+## A real bug this caught, and how Section 5 now guards against it
+A real Colab run found the ACRIMA parser's `'_g_' in filename` rule matching **every single image** in the figshare download (703 glaucoma, 0 normal) — obviously wrong, since the real dataset is 396 glaucoma / 309 normal (Diaz-Pinto et al., 2019). The real per-file naming convention for this figshare copy isn't documented anywhere findable, so rather than guess again, Section 5's ACRIMA block now:
+1. Checks for a label file (`.txt`/`.csv`/`.xls`) sitting next to `Images/`, in case the real labels live there instead of in filenames.
+2. Prints 15 real sample filenames, so the actual convention is visible.
+3. Tries three filename heuristics and only commits whichever one (if any) produces a split within ~15% of the known 396/309 ratio — if none do, it adds nothing and tells you to look at the printed filenames rather than silently training on wrong labels.
+
+If this still can't find a working rule, run it in Colab and send back what the sample filenames actually look like.
 
 ## Switching backbones
 Set `CONFIG['backbone']` to `'MobileNetV3Small'` instead of `'EfficientNetB0'` to compare the two, as your methodology proposes testing both.
